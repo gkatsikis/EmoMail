@@ -75,16 +75,16 @@ const SCHEMA = object({
     "phonetic guide using simple English syllables, e.g. 'sow-DAH-jee'. Capitalize the stressed syllable, if the language has one."
   ),
   wordType: text("grammatical category, e.g. 'noun', 'adjective', 'verb', 'noun phrase', 'internet slang'"),
-  description: text('2-3 sentences on what the word means, when it comes up, and why it is worth noticing'),
+  description: text('what the word means, when it comes up, and why it is worth noticing. 3 sentences at most.'),
   etymology: text(
-    '1-2 sentences on the origin: the language, the root words, and how the meaning evolved. For slang, say roughly when and where it spread.'
+    'the language, the root words, and how the meaning evolved. For slang, roughly when and where it spread. Only what you know or confirmed by search. 2 sentences at most.'
   ),
-  culturalContext: text('1-2 sentences on who uses it and how it shows up in daily life'),
+  culturalContext: text('who uses it and how it shows up in daily life. 2 sentences at most.'),
   literaryExample: object({
     work: text('title of the poem, novel, play, or story'),
     author: text("author's full name"),
     excerpt: text('an accurate, real quote (1-4 lines) from the work'),
-    analysis: text('2-3 sentences on how the passage illustrates the word and what a reader can learn from it'),
+    analysis: text('how the passage illustrates the word and what a reader can learn from it. 3 sentences at most.'),
   }),
 });
 
@@ -113,6 +113,10 @@ Rules:
 - Do not reuse a word from the used list, a variant of it, a phrase built on it, or the same word in another script.
 
 The literary example should illustrate the situation or feeling; it does not need to contain the word. Quote only a real passage you are sure of, from a work you can name. Never invent or approximate a quote; if unsure, choose a different work or check it with web search.
+
+State origins, dates and first uses only if you are sure of them or confirmed them with web search. Otherwise leave them out: a short, certain etymology is better than a detailed guess, and never hedge with "may" or "possibly".
+
+The sentence limits on each field are hard limits. Count the sentences before you answer, and cut examples first.
 
 Write in plain text, with no HTML, Markdown or source links.
 
