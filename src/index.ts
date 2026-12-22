@@ -1,7 +1,8 @@
 import 'dotenv/config';
+import { spawnSync } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import Anthropic from '@anthropic-ai/sdk';
 import { Resend } from 'resend';
 
 const HISTORY_FILE = path.resolve('history.json');
@@ -25,11 +26,9 @@ function appendToHistory(emotion: string): void {
   fs.writeFileSync(HISTORY_FILE, JSON.stringify(existing, null, 2) + '\n');
 }
 
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-const resend = new Resend(process.env.RESEND_API_KEY);
-
-interface EmotionContent {
+export interface EmotionContent {
   emotion: string;
+  romanization: string;
   pronunciation: string;
   wordType: string;
   description: string;
@@ -43,7 +42,53 @@ interface EmotionContent {
   };
 }
 
-async function generateEmotionContent(pastEmotions: string[]): Promise<EmotionContent> {
+// Picked in code: a fixed prompt settles into one mood no matter what it asks for.
+const CATEGORIES = [
+  'social awkwardness',
+  'etiquette and face-saving',
+  'attraction and repulsion',
+  'annoyance and pettiness',
+  'a personality or vibe',
+  'work and burnout',
+  'humor and teasing',
+  'family and friendship dynamics',
+  'body sensations',
+  'pride and envy',
+  'modern internet slang',
+  'joy and mischief',
+];
+
+const text = (description: string) => ({ type: 'string', description });
+const object = (properties: Record<string, unknown>) => ({
+  type: 'object',
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+});
+
+const SCHEMA = object({
+  emotion: text('the word or phrase, in its native script'),
+  romanization: text(
+    "standard romanization with tone marks or diacritics, e.g. 'nèihào'. Empty string if the word already uses the Latin alphabet."
+  ),
+  pronunciation: text(
+    "phonetic guide using simple English syllables, e.g. 'sow-DAH-jee'. Capitalize the stressed syllable, if the language has one."
+  ),
+  wordType: text("grammatical category, e.g. 'noun', 'adjective', 'verb', 'noun phrase', 'internet slang'"),
+  description: text('2-3 sentences on what the word means, when it comes up, and why it is worth noticing'),
+  etymology: text(
+    '1-2 sentences on the origin: the language, the root words, and how the meaning evolved. For slang, say roughly when and where it spread.'
+  ),
+  culturalContext: text('1-2 sentences on who uses it and how it shows up in daily life'),
+  literaryExample: object({
+    work: text('title of the poem, novel, play, or story'),
+    author: text("author's full name"),
+    excerpt: text('an accurate, real quote (1-4 lines) from the work'),
+    analysis: text('2-3 sentences on how the passage illustrates the word and what a reader can learn from it'),
+  }),
+});
+
+function buildPrompt(category: string, pastEmotions: string[]): string {
   const today = new Date().toLocaleDateString('en-US', {
     weekday: 'long',
     month: 'long',
@@ -51,58 +96,113 @@ async function generateEmotionContent(pastEmotions: string[]): Promise<EmotionCo
     year: 'numeric',
   });
 
-  const avoidClause =
-    pastEmotions.length > 0
-      ? `\n\nThese emotions have already been used — do NOT repeat any of them:\n${pastEmotions.join(', ')}\n`
-      : '';
+  return `Today is ${today}. Choose the "word of the day" for a newsletter about emotional vocabulary and literature.
 
-  const prompt = `Today is ${today}. Generate an "emotion of the day" for a daily newsletter focused on emotional intelligence and literary appreciation.
+Choose a real word or set phrase, from any language, that names something people recognize but English has no tidy word for. It does not have to be an emotion: it can be a social situation, a behavior, a type of person or vibe, a bodily reaction, an etiquette ritual, or internet slang.
 
-Choose a nuanced, specific emotion — avoid generic emotions like "happy" or "sad" and try to not recommend german words and favor words from central & south america as well as asia. Prefer emotions like "saudade", "hiraeth", "liminal anticipation", "bittersweet nostalgia", "wabi-sabi acceptance", "sublime awe", "productive melancholy", "effusive warmth", "quiet dread", etc. Foreign-language emotion words with no English equivalent are welcome but not required.${avoidClause}
+Today's category: ${category}. Stay inside it.
 
-Return ONLY valid JSON with exactly this structure, no other text:
-{
-  "emotion": "the emotion name",
-  "pronunciation": "phonetic pronunciation guide using simple English syllables, e.g. 'sow-DAH-jee' or 'HEER-eyeth'. Capitalize the stressed syllable.",
-  "wordType": "the grammatical category of the word, e.g. 'noun', 'adjective', 'verb', 'noun phrase'",
-  "description": "2-3 sentences describing what this emotion feels like, when it arises, and why it's worth noticing",
-  "etymology": "1-2 sentences on the linguistic origin of the word — what language it comes from, its root words, and how its meaning evolved",
-  "culturalContext": "1-2 sentences on the culture or tradition this emotion is most associated with and how it shows up in their daily life or worldview",
-  "literaryExample": {
-    "work": "title of the poem, novel, play, or story",
-    "author": "author's full name",
-    "excerpt": "an accurate, real quote or passage (1-4 lines) from the work that evokes this emotion",
-    "analysis": "2-3 sentences on how the author channels this emotion and what a reader can learn from it"
+These show the range; do not pick them: 性缩力, 心塞, 内耗, 活人感, Fremdschämen, l'esprit de l'escalier, pena ajena, farginen, 기분, تعارف, دمه ثقيل / دمه خفيف.
+
+Some of them, including the Chinese ones, are modern internet slang rather than traditional vocabulary. Words like that are just as welcome as old ones, and the newest may be missing from what you already know. When the category could suit current slang, use web search to look for terms people are using now, searching in the word's own language. Also search to confirm the usage and meaning of any word you are not certain about.
+
+Rules:
+- It must be in actual use by native speakers. Never coin a word, or build a phrase by adding to a known one.
+- Funny, petty, awkward, crude, sexual or mundane are all welcome. Avoid nostalgia, longing, melancholy, impermanence and wistful beauty.
+- Avoid the usual "untranslatable words" listicle picks.
+- Do not reuse a word from the used list, a variant of it, a phrase built on it, or the same word in another script.
+
+The literary example should illustrate the situation or feeling; it does not need to contain the word. Quote only a real passage you are sure of, from a work you can name. Never invent or approximate a quote; if unsure, choose a different work or check it with web search.
+
+Write in plain text, with no HTML, Markdown or source links.
+
+Used list: ${pastEmotions.join(', ') || '(none)'}`;
+}
+
+// Runs Claude Code on the subscription token instead of calling the metered API.
+function askClaude(prompt: string): EmotionContent {
+  const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  if (!token) {
+    throw new Error('CLAUDE_CODE_OAUTH_TOKEN environment variable is required (create one with `claude setup-token`)');
   }
-}`;
 
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const message = await anthropic.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 1024,
-      messages: [{ role: 'user', content: prompt }],
-    });
+  // An empty config dir and a minimal env keep the run off any other Claude login on
+  // this machine, off ANTHROPIC_API_KEY (which would win over the token), and keep
+  // the other secrets away from a process that reads the web.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emomail-'));
+  try {
+    const run = spawnSync(
+      'claude',
+      [
+        '-p',
+        '--model', 'claude-sonnet-4-6',
+        '--output-format', 'json',
+        '--json-schema', JSON.stringify(SCHEMA),
+        '--tools', 'WebSearch',
+        '--allowedTools', 'WebSearch',
+        '--no-session-persistence',
+      ],
+      {
+        input: prompt,
+        cwd: dir,
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          CLAUDE_CONFIG_DIR: dir,
+          CLAUDE_CODE_OAUTH_TOKEN: token,
+        },
+        encoding: 'utf-8',
+        timeout: 5 * 60_000,
+        maxBuffer: 10 * 1024 * 1024,
+      }
+    );
+    console.log('Raw model output:\n', run.stdout);
+    if (run.stderr) console.error('Claude stderr:\n', run.stderr);
+    if (run.error) throw run.error;
 
-    const content = message.content[0];
-    if (content.type !== 'text') {
-      throw new Error('Unexpected response type from Claude');
+    const result = JSON.parse(run.stdout);
+    if (run.status !== 0 || result.is_error || !result.structured_output) {
+      throw new Error(`Claude run failed (exit ${run.status}): ${result.result ?? 'no structured output'}`);
     }
+    return result.structured_output as EmotionContent;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
-    const raw = content.text;
-    console.log('Raw model output:\n', raw);
-    const text = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);
+// Ignores case, accents, spacing and punctuation, so "Yūgen no ma" matches "yugen no ma".
+const normalize = (word: string) =>
+  word.normalize('NFD').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+
+export function generateEmotionContent(pastEmotions: string[]): EmotionContent {
+  const used = [...pastEmotions];
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const category = CATEGORIES[Math.floor(Math.random() * CATEGORIES.length)];
+    console.log(`Attempt ${attempt}/3, category: ${category}`);
     try {
-      return JSON.parse(text) as EmotionContent;
+      const content = askClaude(buildPrompt(category, used));
+      const seen = new Set(used.map(normalize));
+      const repeat = [content.emotion, content.romanization].some((w) => w && seen.has(normalize(w)));
+      if (!repeat) return content;
+      used.push(content.emotion);
+      throw new Error(`"${content.emotion}" was already used`);
     } catch (err) {
       lastErr = err;
-      console.error(`Parse failed (attempt ${attempt}/2). Raw text:\n`, raw);
+      console.error(`Attempt ${attempt}/3 failed:`, err);
     }
   }
   throw lastErr;
 }
 
-function buildEmailHtml(content: EmotionContent, date: string): string {
+const escapeHtml = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+export function buildEmailHtml(raw: EmotionContent, date: string): string {
+  // The text can carry content from web pages, so escape every string before it reaches the HTML.
+  const content: EmotionContent = JSON.parse(JSON.stringify(raw), (_key, v) =>
+    typeof v === 'string' ? escapeHtml(v) : v
+  );
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -124,16 +224,16 @@ function buildEmailHtml(content: EmotionContent, date: string): string {
             </td>
           </tr>
 
-          <!-- Emotion of the Day -->
+          <!-- Word of the Day -->
           <tr>
             <td style="padding-top:40px;padding-bottom:8px;">
-              <p style="margin:0;font-size:11px;letter-spacing:3px;text-transform:uppercase;color:#7b6f8e;font-family:'Helvetica Neue',sans-serif;">emotion of the day</p>
+              <p style="margin:0;font-size:11px;letter-spacing:3px;text-transform:uppercase;color:#7b6f8e;font-family:'Helvetica Neue',sans-serif;">word of the day</p>
             </td>
           </tr>
           <tr>
             <td style="padding-bottom:24px;">
               <h1 style="margin:0;font-size:48px;color:#e8e0f0;font-weight:normal;font-style:italic;line-height:1.1;">${content.emotion}</h1>
-              <p style="margin:8px 0 0;font-size:14px;color:#7b6f8e;font-family:'Helvetica Neue',sans-serif;font-style:italic;letter-spacing:0.5px;">[ ${content.pronunciation} ]</p>
+              <p style="margin:8px 0 0;font-size:14px;color:#7b6f8e;font-family:'Helvetica Neue',sans-serif;font-style:italic;letter-spacing:0.5px;">[ ${content.romanization ? `${content.romanization} · ` : ''}${content.pronunciation} ]</p>
               <p style="margin:8px 0 0;font-size:12px;color:#4a4a5a;font-family:'Helvetica Neue',sans-serif;letter-spacing:1px;text-transform:uppercase;">${content.wordType}</p>
             </td>
           </tr>
@@ -205,6 +305,7 @@ function buildEmailHtml(content: EmotionContent, date: string): string {
 }
 
 async function main() {
+  const resend = new Resend(process.env.RESEND_API_KEY);
   const recipientEmails = (process.env.RECIPIENT_EMAIL ?? '')
     .split(',')
     .map((e) => e.trim())
@@ -216,11 +317,11 @@ async function main() {
   }
 
   const pastEmotions = readHistory();
-  console.log(`History: ${pastEmotions.length} emotion(s) used so far.`);
+  console.log(`History: ${pastEmotions.length} word(s) used so far.`);
 
-  console.log('Generating emotion content...');
-  const content = await generateEmotionContent(pastEmotions);
-  console.log(`Today's emotion: ${content.emotion}`);
+  console.log('Generating content...');
+  const content = generateEmotionContent(pastEmotions);
+  console.log(`Today's word: ${content.emotion}`);
 
   const date = new Date().toLocaleDateString('en-US', {
     weekday: 'long',
@@ -263,7 +364,9 @@ async function main() {
   console.log(`Logged "${content.emotion}" to history.`);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
